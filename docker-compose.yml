@@ -1,0 +1,193 @@
+# docker-compose.yml
+# Combines Mattermost, Matrix (Synapse, Element), and OpenLDAP on a single network for migration testing.
+
+# Use version 3.8 for better network and volume support, and wider compatibility
+version: '3.8'
+
+# Define shared networks and volumes at the top level
+networks:
+  # A dedicated bridge network for all services
+  mm_matrix_ldap_net:
+    driver: bridge
+    # Optionally, you can define a custom IPAM config if needed
+    # ipam:
+    #   config:
+    #     - subnet: 10.10.10.0/24
+
+# Define named volumes at the top level for persistence and clarity
+volumes:
+  # Postgres data for Mattermost
+  mattermost_postgres_data:
+  # Postgres data for Matrix Synapse
+  matrix_postgres_data:
+  # OpenLDAP data
+  openldap_data:
+  # Mattermost specific named volumes
+  mattermost_config:
+  mattermost_data:
+  mattermost_logs:
+  mattermost_plugins:
+  mattermost_client_plugins:
+  mattermost_bleve_indexes:
+
+services:
+
+  # --- Mattermost Services ---
+  # PostgreSQL database for Mattermost
+  mattermost_postgres:
+    image: postgres:${POSTGRES_IMAGE_TAG:-14-alpine} # Use env var, default to 12-alpine
+    restart: ${RESTART_POLICY:-unless-stopped}
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 100
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
+    volumes:
+      # Use named volume for persistence and clarity
+      - mattermost_postgres_data:/var/lib/postgresql/data
+      # If you need to mount a local path, use the environment variable approach:
+      # - ${POSTGRES_DATA_PATH}:/var/lib/postgresql/data
+    environment:
+      - TZ=${TZ:-UTC}
+      - POSTGRES_USER=${POSTGRES_USER:-mmuser}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-mmuser_password}
+      - POSTGRES_DB=${POSTGRES_DB:-mattermost}
+    networks:
+      - mm_matrix_ldap_net
+    # Optional: Add healthcheck for postgres
+    # healthcheck:
+    #   test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mmuser} -d ${POSTGRES_DB:-mattermost}"]
+    #   interval: 30s
+    #   timeout: 10s
+    #   retries: 3
+
+  # Mattermost application server
+  mattermost:
+    depends_on:
+      - mattermost_postgres
+    image: mattermost/mattermost-enterprise-edition:${MATTERMOST_IMAGE_TAG:-latest} # Use env var, default to latest
+    restart: ${RESTART_POLICY:-unless-stopped}
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 200
+    read_only: ${MATTERMOST_CONTAINER_READONLY:-false} # Use env var, default to false if not set
+    tmpfs:
+      - /tmp
+    volumes:
+      # Use named volumes for persistence and clarity
+      - mattermost_config:/mattermost/config:rw
+      - mattermost_data:/mattermost/data:rw
+      - mattermost_logs:/mattermost/logs:rw
+      - mattermost_plugins:/mattermost/plugins:rw
+      - mattermost_client_plugins:/mattermost/client/plugins:rw
+      - mattermost_bleve_indexes:/mattermost/bleve-indexes:rw
+      # Example for GitLab SSO cert chain (uncomment if needed)
+      # - ${GITLAB_PKI_CHAIN_PATH:-./certs}:/etc/ssl/certs/pki_chain.pem:ro
+    environment:
+      - TZ=${TZ:-UTC}
+      # Point to the internal postgres service
+      - MM_SQLSETTINGS_DRIVERNAME=postgres
+      - MM_SQLSETTINGS_DATASOURCE=postgres://${POSTGRES_USER:-mmuser}:${POSTGRES_PASSWORD:-mmuser_password}@mattermost_postgres:5432/${POSTGRES_DB:-mattermost}?sslmode=disable&connect_timeout=10
+      - MM_BLEVESETTINGS_INDEXDIR=/mattermost/bleve-indexes
+      # Important: Set Site URL to the internal service name or external IP/DNS if accessing from outside
+      # Adjust this if you plan to access Mattermost externally
+      - MM_SERVICESETTINGS_SITEURL=${MATTERMOST_SITEURL:-http://mattermost:8065}
+    networks:
+      - mm_matrix_ldap_net
+    ports:
+      # Expose Mattermost port externally (adjust host port if needed)
+      - "${MATTERMOST_HOST_PORT:-8065}:8065"
+
+  # --- Matrix Services ---
+  # PostgreSQL database for Matrix Synapse
+  matrix_postgres:
+    image: docker.io/postgres:12-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=synapse
+      - POSTGRES_PASSWORD=synapse
+      - POSTGRES_DB=synapse
+      - POSTGRES_INITDB_ARGS=--encoding=UTF-8 --lc-collate=C --lc-ctype=C
+    volumes:
+      # Use named volume for persistence
+      - matrix_postgres_data:/var/lib/postgresql/data
+      # If you need to mount a local schema directory:
+      # - ./schemas:/var/lib/postgresql/data
+    networks:
+      - mm_matrix_ldap_net
+    # Optional: Add healthcheck for postgres
+    # healthcheck:
+    #   test: ["CMD-SHELL", "pg_isready -U synapse -d synapse"]
+    #   interval: 30s
+    #   timeout: 10s
+    #   retries: 3
+
+  # Matrix Synapse homeserver
+  matrix_synapse:
+    build: matrix_ldap
+    restart: unless-stopped
+    depends_on:
+      - matrix_postgres
+    environment:
+      - SYNAPSE_CONFIG_PATH=/data/homeserver.yaml
+    volumes:
+      # Mount a local directory for Synapse config and data
+      - ./matrix_synapse_data:/data
+    networks:
+      - mm_matrix_ldap_net
+    ports:
+      # Expose Synapse port externally (adjust host port if needed)
+      - "${MATRIX_SYNAPSE_HOST_PORT:-8008}:8008"
+
+  # Element Web client for Matrix
+  element:
+    image: vectorim/element-web:latest
+    restart: unless-stopped
+    depends_on:
+      - matrix_synapse # Optional but recommended
+    volumes:
+      # Mount a local config file for Element
+      - ./element-config.json:/app/config.json
+    networks:
+      - mm_matrix_ldap_net
+    ports:
+      # Expose Element port externally (adjust host port if needed)
+      - "${ELEMENT_HOST_PORT:-8080}:80"
+
+  # --- OpenLDAP Service ---
+  openldap:
+    image: quay.io/perifery/bitnami-openldap:2.6.9
+    restart: unless-stopped
+    ports:
+      # Expose LDAP ports externally (adjust host ports if needed)
+      - "${LDAP_HOST_PORT_PLAIN:-1389}:1389"
+      - "${LDAP_HOST_PORT_SSL:-1636}:1636"
+    environment:
+      - LDAP_ADMIN_USERNAME=${LDAP_ADMIN_USERNAME:-admin}
+      - LDAP_ADMIN_PASSWORD=${LDAP_ADMIN_PASSWORD:-adminpassword}
+      - LDAP_USERS=${LDAP_USERS:-user01,user02}
+      - LDAP_PASSWORDS=${LDAP_PASSWORDS:-password1,password2}
+    networks:
+      - mm_matrix_ldap_net
+    volumes:
+      - openldap_data:/bitnami/openldap
+    # Optional: Add initialization scripts if needed
+    # - ./ldifs:/docker-entrypoint-initdb.d:ro
+
+  # --- Optional: Watchtower for Automated Updates ---
+  # Uncomment if you want Watchtower to manage updates
+  # watchtower:
+  #   container_name: watchtower
+  #   image: containrrr/watchtower:latest
+  #   restart: unless-stopped
+  #   volumes:
+  #     - /var/run/docker.sock:/var/run/docker.sock
+  #   # Optional: Configure watchtower to watch specific containers or use labels
+  #   # command: --interval 30 --cleanup --label-enable
+  #   networks:
+  #     - mm_matrix_ldap_net
+
+# Note: The 'volumes' section is now correctly defined only once at the top level.
+# Named volumes are used instead of local mounts for better portability and management.

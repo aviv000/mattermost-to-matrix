@@ -1,0 +1,9 @@
+dn: cn=user01,ou=users,dc=example,dc=org
+changetype: modify
+add: mail
+mail: user01@example.org
+
+dn: cn=user02,ou=users,dc=example,dc=org
+changetype: modify
+add: mail
+mail: user02@example.org

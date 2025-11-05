@@ -1,0 +1,21 @@
+{
+  "default_server_config": {
+    "m.homeserver": {
+      "base_url": "http://localhost:8008",
+      "server_name": "localhost"
+    }
+  },
+  "brand": "Element",
+  "integrations_ui_url": "https://scalar.vector.im",
+  "integrations_rest_url": "https://scalar.vector.im/api",
+  "bug_report_endpoint_url": "https://element.io/bugreports/submit",
+  "uisi_server_url": "https://uisi.element.io",
+  "show_labs_settings": true,
+  "features": {
+  },
+  "oidc_enabled": true,
+  "element_web_permalink_prefix": "https://app.element.io/#",
+  "default_theme": "light",
+  "setting_defaults": {
+  }
+}
