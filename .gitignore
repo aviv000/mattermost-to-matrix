@@ -1,3 +1,4 @@
 .env
 mattermost-11/
 matrix_synapse_data/
+patches/
